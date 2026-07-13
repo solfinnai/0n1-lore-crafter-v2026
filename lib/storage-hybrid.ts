@@ -28,6 +28,35 @@ const TOMBSTONE_KEY = "oni-souls-tombstones"
 const SYNC_KEY = "oni-souls-last-sync"
 const SYNC_STATUS_KEY = "oni-souls-sync-status"
 
+// Owner of the content currently sitting in this browser's localStorage.
+// Holds the Supabase user id of the authenticated owner, or is ABSENT when the
+// content is anonymous (created logged-out) or the browser is empty. Absent is
+// the "adoptable" state: the first user to sign in legitimately inherits an
+// anonymous library (intended first-login migration). A DIFFERENT authenticated
+// id means someone else's data is present and must be wiped before the next
+// account touches it (cross-user leak — audit findings 8 & 11).
+const OWNER_KEY = "oni-content-owner"
+
+// Every localStorage key that holds user-created content or sync bookkeeping.
+// Mirrors the content set in lib/backup.ts (EXACT_KEYS + PREFIX_KEYS) and adds
+// the four soul-sync keys. On an authenticated-owner change we wipe all of
+// these so one account's souls/chats can never bleed into another's session.
+const CONTENT_KEYS = [
+  "oni-souls",
+  DIRTY_KEY,
+  TOMBSTONE_KEY,
+  SYNC_KEY,
+  SYNC_STATUS_KEY,
+  "ai_agent_memories",
+  "ai_agent_conversations",
+  "oni-memory-profiles",
+  "oni-chat-archives",
+  "oni-user-metrics",
+  "oni-character-insights",
+  "oni-canon-exports",
+] as const
+const CONTENT_KEY_PREFIXES = ["chat-settings-", "memory-segments-", "privacy-settings-"] as const
+
 let currentUserId: string | null = null
 let currentWalletAddress: string | null = null
 let flushTimer: ReturnType<typeof setTimeout> | null = null
@@ -44,6 +73,92 @@ export function setCurrentWalletAddress(address: string | null) {
 
 export function setCurrentUserId(userId: string | null) {
   currentUserId = userId
+  // Reconcile only for a real authenticated identity. A null id (no active
+  // session / passive cold-load) is handled conservatively: we never wipe here,
+  // so a returning user keeps their local souls and unsynced edits. Deliberate
+  // sign-out clearing goes through clearAuthenticatedContentOnSignOut().
+  if (userId) reconcileContentOwner(userId)
+  refreshBaseStatus()
+}
+
+/** localStorage id of the authenticated owner of the local content, or null. */
+function readContentOwner(): string | null {
+  if (typeof window === "undefined") return null
+  return window.localStorage.getItem(OWNER_KEY)
+}
+
+function writeContentOwner(id: string) {
+  if (typeof window === "undefined") return
+  window.localStorage.setItem(OWNER_KEY, id)
+}
+
+function clearContentOwner() {
+  if (typeof window === "undefined") return
+  window.localStorage.removeItem(OWNER_KEY)
+}
+
+/**
+ * Wipe every content + sync key from localStorage. Used when the authenticated
+ * owner of the browser changes, so no account's souls/chats survive into a
+ * different account's (or another person's) session. Does NOT touch the owner
+ * key itself (managed by the caller) or non-content prefs (e.g. onboarding).
+ */
+function clearLocalContent() {
+  if (typeof window === "undefined") return
+  const ls = window.localStorage
+  const toRemove: string[] = []
+  for (let i = 0; i < ls.length; i++) {
+    const key = ls.key(i)
+    if (!key) continue
+    if (
+      (CONTENT_KEYS as readonly string[]).includes(key) ||
+      CONTENT_KEY_PREFIXES.some((p) => key.startsWith(p))
+    ) {
+      toRemove.push(key)
+    }
+  }
+  for (const key of toRemove) ls.removeItem(key)
+  if (flushTimer) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+}
+
+/**
+ * Decide whether the current local content may pass to `userId` (audit §8).
+ * Decision table (prev = persisted owner):
+ *   prev absent (anon/empty)  -> adopt: keep content, this user now owns it
+ *                                (the intended first-login anon migration)
+ *   prev === userId           -> no-op: same owner, e.g. TOKEN_REFRESHED
+ *   prev = a DIFFERENT auth id -> wipe prev owner's content, THEN adopt
+ *                                (shared-browser cross-user isolation)
+ */
+function reconcileContentOwner(userId: string) {
+  const prev = readContentOwner()
+  if (prev === userId) return
+  if (prev !== null) {
+    // A different authenticated user owned this browser's content. Their souls,
+    // chats and dirty/tombstone queues must not merge into, upload to, or be
+    // visible under the new account. Wipe before mergeFromRemote pulls/uploads.
+    clearLocalContent()
+  }
+  writeContentOwner(userId)
+}
+
+/**
+ * Deliberate sign-out: leave the browser a clean anonymous slate for whoever
+ * uses it next. Clears the authenticated owner's content (their data is safe in
+ * the cloud and re-merges on next login) and drops the owner marker. Anonymous
+ * content (no owner recorded) is left untouched — logged-out souls belong to
+ * the browser and must survive per the app's logged-out invariant.
+ */
+export function clearAuthenticatedContentOnSignOut() {
+  const prev = readContentOwner()
+  currentUserId = null
+  if (prev !== null) {
+    clearLocalContent()
+    clearContentOwner()
+  }
   refreshBaseStatus()
 }
 
@@ -361,15 +476,23 @@ export async function mergeFromRemote(): Promise<MergeSummary> {
 
   writeTombstones(tombs)
 
-  // First login: upload local souls not on remote (excluding sample/demo)
+  // First login: upload local souls not on remote (excluding sample/demo).
+  // Owner guard (audit §11): only auto-upload when this browser's content is
+  // owned by the current identity. setCurrentUserId() runs reconcileContentOwner
+  // before any merge, so a foreign authenticated user's souls have already been
+  // wiped and the owner marker equals currentUserId (either an adopted-anon
+  // library or this user's own). If it somehow doesn't match, refuse to push
+  // another account's residual souls into this one.
   const remoteNfts = new Set((data || []).map((r: any) => String(r.nft_id)))
   summary.firstLogin = remoteNfts.size === 0
   const queuedIds: string[] = []
-  for (const soul of local.getStoredSouls()) {
-    if (shouldSkipSoul(soul)) continue
-    if (!remoteNfts.has(String(soul.data.pfpId)) && !tombs[String(soul.data.pfpId)]) {
-      markDirty(String(soul.data.pfpId))
-      queuedIds.push(String(soul.data.pfpId))
+  if (readContentOwner() === currentUserId) {
+    for (const soul of local.getStoredSouls()) {
+      if (shouldSkipSoul(soul)) continue
+      if (!remoteNfts.has(String(soul.data.pfpId)) && !tombs[String(soul.data.pfpId)]) {
+        markDirty(String(soul.data.pfpId))
+        queuedIds.push(String(soul.data.pfpId))
+      }
     }
   }
   summary.queued = queuedIds.length

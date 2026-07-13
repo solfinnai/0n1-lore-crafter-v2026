@@ -1,42 +1,38 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { getDailyUsage } from '@/lib/rate-limit'
+import { getDailyUsage, resolveUsageKey } from '@/lib/rate-limit'
 import { getRequestUser } from '@/lib/supabase-server'
 
 // Usage-meter poll. Identity resolution (Phase 2):
 // 1. Valid Supabase session (Authorization: Bearer <jwt>) → the user's id is
 //    the daily-usage bucket key (same key the AI routes charge).
-// 2. Logged out → the client-supplied wallet (?address= / body.walletAddress)
-//    selects a rate-limit bucket ONLY. Usage counters are not sensitive and
-//    this keeps logged-out behavior identical; nothing here grants access.
+// 2. Logged out with a wallet → the client-supplied wallet (?address= /
+//    body.walletAddress) selects the bucket. Usage counters are not sensitive
+//    and this keeps logged-out behavior identical; nothing here grants access.
+// 3. Logged out with no wallet → a trusted-IP bucket (`ip:<addr>`), the SAME
+//    key the AI routes charge anonymous callers under, so the meter reflects
+//    anonymous spend instead of erroring.
 export async function POST(request: NextRequest) {
   try {
     const auth = await getRequestUser(request)
 
-    let usageKey: string | null = auth ? auth.user.id : null
+    let wallet: string | null = null
 
-    if (!usageKey) {
-      const url = new URL(request.url)
-      const param = url.searchParams.get('address') || url.searchParams.get('walletAddress')
-      if (param) usageKey = param.toLowerCase()
-    }
+    const url = new URL(request.url)
+    const param = url.searchParams.get('address') || url.searchParams.get('walletAddress')
+    if (param) wallet = param.toLowerCase()
 
-    if (!usageKey) {
+    if (!auth && !wallet) {
       try {
         const body = await request.json()
         if (typeof body?.walletAddress === 'string' && body.walletAddress) {
-          usageKey = body.walletAddress.toLowerCase()
+          wallet = body.walletAddress.toLowerCase()
         }
       } catch {
-        // no/invalid body — handled below
+        // no/invalid body — fall back to the trusted-IP bucket below
       }
     }
 
-    if (!usageKey) {
-      return NextResponse.json({
-        error: 'Identity required',
-        message: 'Sign in, or provide a walletAddress to check usage for.',
-      }, { status: 400 })
-    }
+    const usageKey = resolveUsageKey(request, auth?.user.id, wallet)
 
     // Pure read — must NEVER increment (usage meter polls this every 5 minutes)
     const usage = getDailyUsage(usageKey)

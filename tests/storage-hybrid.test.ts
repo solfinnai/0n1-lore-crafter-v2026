@@ -205,6 +205,10 @@ function tombstones(): Record<string, string> {
   return JSON.parse(storage.getItem("oni-souls-tombstones") || "{}")
 }
 
+function contentOwner(): string | null {
+  return storage.getItem("oni-content-owner")
+}
+
 function enableCloud() {
   hybrid.setCurrentWalletAddress(REAL_WALLET)
   hybrid.setCurrentUserId(USER_ID)
@@ -726,5 +730,129 @@ describe("soul re-creation after delete (tombstone supersession)", () => {
 
     expect(hybrid.getSoulByNftId("902")?.data.soulName).toBe("Reborn Elsewhere")
     expect(tombstones()["902"]).toBeUndefined()
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 9. cross-user isolation on a shared browser (audit findings 8 & 11)
+// ---------------------------------------------------------------------------
+
+describe("content-owner isolation (audit §8/§11: shared-browser cross-user leak)", () => {
+  const USER_A = "user-A"
+  const USER_B = "user-B"
+
+  it("switching from user A to a different user B wipes A's souls and never uploads or shows them under B", async () => {
+    // User A signs in on this browser and creates + syncs a soul.
+    hybrid.setCurrentWalletAddress(REAL_WALLET)
+    hybrid.setCurrentUserId(USER_A)
+    expect(contentOwner()).toBe(USER_A)
+    hybrid.storeSoul(makeCharacter("1000", "A's Private Soul"))
+    await hybrid.flushDirty()
+    expect(fake.upsertCalls.some((c) => c.values.nft_id === "1000" && c.values.user_id === USER_A)).toBe(true)
+    const callsAfterA = fake.upsertCalls.length
+
+    // User B signs in on the SAME browser. Their cloud account is empty.
+    fake.state.rows = []
+    hybrid.setCurrentUserId(USER_B)
+
+    // A's soul is wiped immediately, before any merge — B can't see it.
+    expect(hybrid.getSoulByNftId("1000")).toBeNull()
+    expect(storedSouls()).toHaveLength(0)
+    expect(dirtySet()).toHaveLength(0)
+    expect(contentOwner()).toBe(USER_B)
+
+    await hybrid.mergeFromRemote()
+    await drainMicrotasks()
+
+    // A's soul is never uploaded into B's account and never appears for B.
+    const leaked = fake.upsertCalls.slice(callsAfterA).filter((c) => c.values.nft_id === "1000")
+    expect(leaked).toHaveLength(0)
+    expect(hybrid.getSoulByNftId("1000")).toBeNull()
+  })
+
+  it("anon-created souls (no owner) migrate to the first user who signs in — kept and uploaded", async () => {
+    // Created while logged OUT: no userId, owner marker stays absent.
+    hybrid.setCurrentWalletAddress(REAL_WALLET)
+    hybrid.storeSoul(makeCharacter("1100", "Made While Anon"))
+    expect(contentOwner()).toBeNull()
+    expect(storedSouls()).toHaveLength(1)
+
+    // First sign-in: the anon library is legitimately adopted, NOT wiped.
+    fake.state.rows = []
+    hybrid.setCurrentUserId(USER_ID)
+    expect(hybrid.getSoulByNftId("1100")?.data.soulName).toBe("Made While Anon")
+    expect(contentOwner()).toBe(USER_ID)
+
+    await hybrid.mergeFromRemote()
+    await drainMicrotasks()
+
+    const uploads = fake.upsertCalls.filter(
+      (c) => c.values.nft_id === "1100" && c.values.deleted_at === null,
+    )
+    expect(uploads.length).toBeGreaterThanOrEqual(1)
+    expect(uploads[uploads.length - 1].values.user_id).toBe(USER_ID)
+    // Still present locally after migration.
+    expect(hybrid.getSoulByNftId("1100")?.data.soulName).toBe("Made While Anon")
+  })
+
+  it("sign-out wipes the previous authenticated user's souls so the next session can't see them", async () => {
+    hybrid.setCurrentWalletAddress(REAL_WALLET)
+    hybrid.setCurrentUserId(USER_ID)
+    hybrid.storeSoul(makeCharacter("1200", "Signed-in Soul"))
+    await hybrid.flushDirty()
+    expect(hybrid.getSoulByNftId("1200")).not.toBeNull()
+
+    hybrid.clearAuthenticatedContentOnSignOut()
+
+    // Browser left as a clean anonymous slate.
+    expect(hybrid.getSoulByNftId("1200")).toBeNull()
+    expect(storedSouls()).toHaveLength(0)
+    expect(dirtySet()).toHaveLength(0)
+    expect(tombstones()).toEqual({})
+    expect(contentOwner()).toBeNull()
+    expect(hybrid.getSyncStatus()).toBe("local-only")
+  })
+
+  it("sign-out does NOT destroy anonymous souls (no authenticated owner recorded)", async () => {
+    // Logged-out library only: owner never set.
+    hybrid.setCurrentWalletAddress(REAL_WALLET)
+    hybrid.storeSoul(makeCharacter("1250", "Anon Keeper"))
+    expect(contentOwner()).toBeNull()
+
+    hybrid.clearAuthenticatedContentOnSignOut()
+
+    // Anonymous content belongs to the browser and must survive.
+    expect(hybrid.getSoulByNftId("1250")?.data.soulName).toBe("Anon Keeper")
+  })
+
+  it("re-authenticating as the SAME user preserves local content and unsynced edits (no wipe)", async () => {
+    hybrid.setCurrentWalletAddress(REAL_WALLET)
+    hybrid.setCurrentUserId(USER_ID)
+    hybrid.storeSoul(makeCharacter("1300", "Kept On Reload"))
+    // A passive cold-load null (expired/not-yet-restored session) must not wipe.
+    hybrid.setCurrentUserId(null)
+    expect(hybrid.getSoulByNftId("1300")).not.toBeNull()
+    // Session restored as the same user.
+    fake.state.rows = []
+    hybrid.setCurrentUserId(USER_ID)
+    expect(hybrid.getSoulByNftId("1300")?.data.soulName).toBe("Kept On Reload")
+    expect(contentOwner()).toBe(USER_ID)
+  })
+
+  it("sample and demo souls present at sign-in are never uploaded to the account", async () => {
+    hybrid.setCurrentWalletAddress(REAL_WALLET)
+    plantSoul({ id: "s", createdAt: T_OLD, lastUpdated: T_OLD, data: makeCharacter(SAMPLE_TOKEN_ID, "Sample") })
+    plantSoul({ id: "d", createdAt: T_OLD, lastUpdated: T_OLD, data: makeCharacter("1631", "Demo Token") })
+    plantSoul({ id: "r", createdAt: T_OLD, lastUpdated: T_OLD, data: makeCharacter("1400", "Real Soul") })
+
+    fake.state.rows = []
+    hybrid.setCurrentUserId(USER_ID) // adopt the anon library
+    await hybrid.mergeFromRemote()
+    await drainMicrotasks()
+
+    expect(fake.upsertCalls.filter((c) => c.values.nft_id === SAMPLE_TOKEN_ID)).toHaveLength(0)
+    expect(fake.upsertCalls.filter((c) => c.values.nft_id === "1631")).toHaveLength(0)
+    // The genuine soul still uploads normally.
+    expect(fake.upsertCalls.some((c) => c.values.nft_id === "1400")).toBe(true)
   })
 })

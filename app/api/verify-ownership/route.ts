@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { getAddress } from 'ethers'
 import { checkOwnershipRateLimit, createRateLimitResponse } from '@/lib/rate-limit'
 import { COLLECTIONS, CollectionKey } from '@/lib/collection-config'
 import { getRequestUser } from '@/lib/supabase-server'
@@ -30,6 +31,19 @@ export async function GET(request: NextRequest) {
       },
       { status: 400 }
     )
+  }
+
+  // Validate the wallet is a well-formed EOA address and the token id is a
+  // plain numeric string BEFORE any external fetch (and before the demo/rate
+  // -limit branches). getAddress() throws on non-EOA input, blocking
+  // path/parameter injection into the outbound OpenSea URLs.
+  try {
+    getAddress(walletAddress)
+  } catch {
+    return NextResponse.json({ error: "Invalid Ethereum address format" }, { status: 400 })
+  }
+  if (!/^\d+$/.test(tokenId)) {
+    return NextResponse.json({ error: "Invalid token ID format" }, { status: 400 })
   }
 
   console.log(`🔐 Ownership verification - Authentication status: ${isAuthenticated ? 'AUTHENTICATED' : 'ANONYMOUS'}`)
@@ -67,22 +81,6 @@ export async function GET(request: NextRequest) {
           'Retry-After': Math.ceil((rateLimitResult.resetTime - Date.now()) / 1000).toString()
         }
       }
-    )
-  }
-
-  // Validate Ethereum address format
-  if (!/^0x[a-fA-F0-9]{40}$/i.test(walletAddress)) {
-    return NextResponse.json(
-      { error: "Invalid Ethereum address format" }, 
-      { status: 400 }
-    )
-  }
-
-  // Validate token ID format
-  if (!/^\d+$/.test(tokenId)) {
-    return NextResponse.json(
-      { error: "Invalid token ID format" }, 
-      { status: 400 }
     )
   }
 
@@ -132,7 +130,7 @@ async function checkOwnershipViaOpenSea(address: string, tokenId: string, collec
   const contractAddress = COLLECTIONS[collection].contractAddress
   
   // Check if this specific NFT is owned by the address
-  const url = `https://api.opensea.io/api/v2/chain/ethereum/contract/${contractAddress}/nfts/${normalizedTokenId}`
+  const url = `https://api.opensea.io/api/v2/chain/ethereum/contract/${encodeURIComponent(contractAddress)}/nfts/${encodeURIComponent(normalizedTokenId)}`
   
   console.log(`Verifying ${COLLECTIONS[collection].displayName} ownership: ${address} owns NFT #${normalizedTokenId}`)
   
