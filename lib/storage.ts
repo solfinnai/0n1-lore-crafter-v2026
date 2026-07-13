@@ -97,6 +97,26 @@ export function storeSoul(characterData: CharacterData): string {
   }
 }
 
+// Apply a synced snapshot verbatim, keyed by nft_id (sync engine only).
+// LWW breaks if pulled rows get re-stamped with the local clock, so this
+// preserves the snapshot's lastUpdated instead of stamping new Date().
+export function applySoulSnapshot(soul: StoredSoul): void {
+  const souls = getStoredSouls()
+  const existingIndex = souls.findIndex((s) => String(s.data.pfpId) === String(soul.data.pfpId))
+
+  if (existingIndex >= 0) {
+    souls[existingIndex] = {
+      ...souls[existingIndex],
+      data: soul.data,
+      lastUpdated: soul.lastUpdated,
+    }
+  } else {
+    souls.push(soul)
+  }
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(souls))
+  window.dispatchEvent(new Event("storage"))
+}
+
 // Update an existing soul by ID
 export function updateSoul(id: string, characterData: CharacterData): boolean {
   const souls = getStoredSouls()

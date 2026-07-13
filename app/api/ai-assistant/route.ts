@@ -12,6 +12,7 @@ import {
   createSampleLimitResponse
 } from '@/lib/rate-limit'
 import { isDemoWallet } from '@/lib/dev-mode'
+import { getRequestUser } from '@/lib/supabase-server'
 import { claudeComplete, isClaudeConfigured } from '@/lib/ai/claude'
 
 export async function POST(request: NextRequest) {
@@ -91,15 +92,18 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Check daily usage limits per wallet if wallet address is available.
+    // Check daily usage limits if an identity is available.
     // The shared demo wallet is excluded - sample sessions are capped per-IP
     // above; pooling them into one wallet bucket would lock all sample users
-    // out together.
-    if (walletAddress && !isDemoWallet(walletAddress)) {
+    // out together. A valid Supabase session takes precedence: the user's id
+    // is the bucket key, so limits follow the account, not a self-asserted wallet.
+    const auth = await getRequestUser(request)
+    const usageKey = auth ? auth.user.id : walletAddress
+    if (usageKey && !isDemoWallet(usageKey)) {
       // AI assistant suggestions are lighter than full chat responses
       const estimatedTokens = Math.ceil(300 / 4) // Estimated tokens for AI assistant response
-      
-      const dailyUsageResult = checkAndRecordDailyUsage(walletAddress, 'ai_messages', estimatedTokens)
+
+      const dailyUsageResult = checkAndRecordDailyUsage(usageKey, 'ai_messages', estimatedTokens)
       if (!dailyUsageResult.allowed) {
         // Return fallback suggestions with rate limit info
         return NextResponse.json(
@@ -153,8 +157,8 @@ export async function POST(request: NextRequest) {
 
       // Add usage info to response headers (not for the shared demo wallet)
       const responseHeaders: Record<string, string> = {}
-      if (walletAddress && !isDemoWallet(walletAddress)) {
-        const currentUsage = getDailyUsage(walletAddress)
+      if (usageKey && !isDemoWallet(usageKey)) {
+        const currentUsage = getDailyUsage(usageKey)
         if (currentUsage.allowed) {
           responseHeaders['X-Daily-Remaining-AI-Messages'] = currentUsage.remaining.aiMessages.toString()
           responseHeaders['X-Daily-Remaining-Summaries'] = currentUsage.remaining.summaries.toString()

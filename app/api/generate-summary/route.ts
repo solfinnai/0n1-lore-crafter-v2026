@@ -11,6 +11,7 @@ import {
 } from '@/lib/rate-limit'
 import { claudeComplete, isClaudeConfigured } from '@/lib/ai/claude'
 import { buildSharedCanonContext } from '@/lib/ai/shared-canon-context'
+import { getRequestUser } from '@/lib/supabase-server'
 
 export async function POST(request: NextRequest) {
   try {
@@ -49,12 +50,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Character data is required" }, { status: 400 })
     }
 
-    // Check daily usage limits per wallet if wallet address is provided
-    if (walletAddress) {
+    // Check daily usage limits if an identity is available. A valid Supabase
+    // session takes precedence: the user's id is the bucket key, so limits
+    // follow the account instead of a self-asserted wallet.
+    const auth = await getRequestUser(request)
+    const usageKey = auth ? auth.user.id : walletAddress
+    if (usageKey) {
       // Summary generation is a specific operation, track as summaries not ai_messages
       const estimatedTokens = Math.ceil(200 / 4) // Estimated tokens for summary generation
-      
-      const dailyUsageResult = checkAndRecordDailyUsage(walletAddress, 'summaries', estimatedTokens)
+
+      const dailyUsageResult = checkAndRecordDailyUsage(usageKey, 'summaries', estimatedTokens)
       if (!dailyUsageResult.allowed) {
         return NextResponse.json(
           createDailyLimitResponse(dailyUsageResult.remaining, dailyUsageResult.resetTime, "summary generation"),
@@ -115,9 +120,9 @@ Write exactly 100 words or less. Make it engaging and narrative-focused.`
 
     // Return successful response with usage information
     const responseHeaders: Record<string, string> = {}
-    if (walletAddress) {
+    if (usageKey) {
       // Get updated usage info after processing (don't increment again, just get current state)
-      const currentUsage = getDailyUsage(walletAddress)
+      const currentUsage = getDailyUsage(usageKey)
       if (currentUsage.allowed) {
         responseHeaders['X-Daily-Remaining-AI-Messages'] = currentUsage.remaining.aiMessages.toString()
         responseHeaders['X-Daily-Remaining-Summaries'] = currentUsage.remaining.summaries.toString()

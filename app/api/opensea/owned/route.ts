@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { checkOpenSeaRateLimitEnhanced, createRateLimitResponse } from '@/lib/rate-limit'
 import { COLLECTIONS, CollectionKey, getAllCollectionKeys } from '@/lib/collection-config'
 import { UnifiedCharacter, UnifiedCharacterResponse } from '@/lib/types'
-import { withOptionalAuth, getRequestWalletAddress } from '@/lib/auth-middleware'
+import { getRequestUser } from '@/lib/supabase-server'
 import { isDevMode } from '@/lib/auth'
 import { isDemoWallet, isSampleModeEnabled, DEMO_TOKEN_IDS } from '@/lib/dev-mode'
 import { SAMPLE_TOKEN_ID, SAMPLE_TOKEN_IMAGE } from '@/lib/sample-token'
@@ -146,22 +146,29 @@ function nftImageUrl(nft: any): string {
     : `https://placehold.co/300x300/3a1c71/ffffff?text=0N1+%23${nft.identifier}`
 }
 
-export const GET = withOptionalAuth(async (req: NextRequest, sessionInfo) => {
+// Phase 2: authentication comes from a Supabase session (Bearer JWT), never
+// from the old custom JWT stack. The ?address= param is NOT an identity — it
+// only names the public on-chain address whose NFT list is being fetched
+// (OpenSea account holdings are public data), so it grants nothing sensitive.
+export async function GET(req: NextRequest) {
   console.log(`🚀 UNIFIED CHARACTERS API CALLED: ${new Date().toISOString()}`)
 
-  // Get wallet address from authentication (secure) or legacy parameter (backward compatibility)
-  const walletAddress = await getRequestWalletAddress(req, sessionInfo)
+  const auth = await getRequestUser(req)
+  const isAuthenticated = auth !== null
+
+  const { searchParams } = new URL(req.url)
+  const addressParam = searchParams.get('address') || searchParams.get('walletAddress')
+  const walletAddress = addressParam ? addressParam.toLowerCase() : null
 
   if (!walletAddress) {
-    return NextResponse.json({ 
-      error: 'Authentication required',
-      message: 'Please authenticate with your wallet or provide a valid address parameter',
-      authenticationUrl: '/api/auth/challenge'
-    }, { status: 401 })
+    return NextResponse.json({
+      error: 'Address required',
+      message: 'Provide the wallet address to fetch characters for'
+    }, { status: 400 })
   }
 
   console.log(`Fetching unified characters for address ${walletAddress}`)
-  console.log(`🔐 Authentication status: ${sessionInfo.isAuthenticated ? 'AUTHENTICATED' : 'LEGACY_MODE'}`)
+  console.log(`🔐 Authentication status: ${isAuthenticated ? 'AUTHENTICATED' : 'ANONYMOUS'}`)
 
   // Demo wallet: return demo characters without hitting the ownership APIs.
   // Dev mode surfaces the full demo set; production sample mode surfaces ONLY
@@ -179,7 +186,6 @@ export const GET = withOptionalAuth(async (req: NextRequest, sessionInfo) => {
   }
 
   // Apply enhanced rate limits for authenticated users
-  const isAuthenticated = sessionInfo.isAuthenticated
   const rateLimitResult = checkOpenSeaRateLimitEnhanced(req, isAuthenticated)
   if (!rateLimitResult.allowed) {
     const limit = isAuthenticated ? '100' : '30' // Enhanced limits for authenticated users
@@ -403,4 +409,4 @@ export const GET = withOptionalAuth(async (req: NextRequest, sessionInfo) => {
       totalCount: 0
     }, { status: 500 })
   }
-})
+}

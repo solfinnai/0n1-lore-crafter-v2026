@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { BookOpen, Home, Library } from "lucide-react"
 import { SyncStatus } from "@/components/sync-status"
+import { SignInButton } from "@/components/auth/sign-in-dialog"
 
 export function Header() {
   const pathname = usePathname()
@@ -52,7 +53,7 @@ export function Header() {
           </nav>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-2 sm:gap-4">
           {pathname === "/" ? (
             <Button variant="ghost" size="sm" className="md:hidden" onClick={() => router.push("/souls")}>
               <BookOpen className="h-5 w-5" />
@@ -63,6 +64,7 @@ export function Header() {
             </Button>
           )}
           <SyncStatus />
+          <SignInButton />
           <WalletConnectButton compact />
         </div>
       </div>

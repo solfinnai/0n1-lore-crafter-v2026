@@ -12,6 +12,7 @@ import {
   DAILY_LIMITS,
 } from '@/lib/rate-limit'
 import { isDemoWallet } from '@/lib/dev-mode'
+import { getRequestUser } from '@/lib/supabase-server'
 import { claudeComplete, isClaudeConfigured } from '@/lib/ai/claude'
 import { llamaComplete, isLlamaConfigured } from '@/lib/ai/llama'
 import { buildSharedCanonContext } from '@/lib/ai/shared-canon-context'
@@ -87,12 +88,16 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Check daily usage limits per wallet if wallet address is available
-    // (never the shared demo wallet - sample sessions are capped per-IP above)
+    // Check daily usage limits if an identity is available
+    // (never the shared demo wallet - sample sessions are capped per-IP above).
+    // A valid Supabase session takes precedence: the user's id is the bucket
+    // key, so limits follow the account instead of a self-asserted wallet.
+    const auth = await getRequestUser(request)
     const walletAddress = resolvedWallet || memoryProfile.metadata?.walletAddress
-    if (walletAddress && !isDemoWallet(walletAddress)) {
+    const usageKey = auth ? auth.user.id : walletAddress
+    if (usageKey && !isDemoWallet(usageKey)) {
       const estimatedTokens = Math.ceil((message.length + 500) / 4)
-      const dailyUsageResult = checkAndRecordDailyUsage(walletAddress, 'ai_messages', estimatedTokens)
+      const dailyUsageResult = checkAndRecordDailyUsage(usageKey, 'ai_messages', estimatedTokens)
       if (!dailyUsageResult.allowed) {
         return NextResponse.json(
           createDailyLimitResponse(dailyUsageResult.remaining, dailyUsageResult.resetTime, "AI chat"),
@@ -135,9 +140,9 @@ export async function POST(request: NextRequest) {
 
     // Return successful response with usage information
     const responseHeaders: Record<string, string> = {}
-    if (walletAddress) {
+    if (usageKey) {
       // Get updated usage info after processing (don't increment again, just get current state)
-      const currentUsage = getDailyUsage(walletAddress)
+      const currentUsage = getDailyUsage(usageKey)
       if (currentUsage.allowed) { // Only add headers if we haven't hit limits
         responseHeaders['X-Daily-Remaining-AI-Messages'] = currentUsage.remaining.aiMessages.toString()
         responseHeaders['X-Daily-Remaining-Summaries'] = currentUsage.remaining.summaries.toString()

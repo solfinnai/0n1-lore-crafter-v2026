@@ -31,24 +31,63 @@ const SYNC_STATUS_KEY = "oni-souls-sync-status"
 let currentUserId: string | null = null
 let currentWalletAddress: string | null = null
 let flushTimer: ReturnType<typeof setTimeout> | null = null
-let syncStatus: "idle" | "syncing" | "error" | "offline" | "local-only" = "local-only"
+
+export type SyncStatus = "idle" | "syncing" | "error" | "offline" | "local-only"
+
+let syncStatus: SyncStatus = "local-only"
+const statusListeners = new Set<(status: SyncStatus) => void>()
 
 export function setCurrentWalletAddress(address: string | null) {
   currentWalletAddress = address
+  refreshBaseStatus()
 }
 
 export function setCurrentUserId(userId: string | null) {
   currentUserId = userId
+  refreshBaseStatus()
 }
 
-export function getSyncStatus() {
+export function getSyncStatus(): SyncStatus {
   return syncStatus
 }
 
-function setStatus(s: typeof syncStatus) {
+/** Subscribe to sync-status changes. Returns an unsubscribe function. */
+export function subscribeSyncStatus(listener: (status: SyncStatus) => void): () => void {
+  statusListeners.add(listener)
+  return () => {
+    statusListeners.delete(listener)
+  }
+}
+
+/** Epoch ms of the last successful flush, or null if never synced. */
+export function getLastSyncTime(): number | null {
+  if (typeof window === "undefined") return null
+  const raw = window.localStorage.getItem(SYNC_KEY)
+  const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN
+  return Number.isFinite(parsed) ? parsed : null
+}
+
+function setStatus(s: SyncStatus) {
   syncStatus = s
   if (typeof window !== "undefined") {
     window.localStorage.setItem(SYNC_STATUS_KEY, s)
+  }
+  statusListeners.forEach((listener) => {
+    try {
+      listener(s)
+    } catch (e) {
+      console.error("sync status listener failed", e)
+    }
+  })
+}
+
+/** Re-derive the resting status after identity (user/wallet) changes. */
+function refreshBaseStatus() {
+  if (!cloudEnabled()) {
+    setStatus("local-only")
+  } else if (syncStatus === "local-only") {
+    const offline = typeof navigator !== "undefined" && !navigator.onLine
+    setStatus(offline ? "offline" : "idle")
   }
 }
 
@@ -76,8 +115,17 @@ function writeDirty(set: Set<string>) {
 }
 
 function markDirty(nftId: string) {
+  const id = String(nftId)
+  // A live local write supersedes any pending tombstone for this NFT (LWW):
+  // the upsert sends deleted_at: null, reviving the remote row. Without this,
+  // a re-created soul stays shadowed by its old tombstone and never syncs.
+  const tombs = readTombstones()
+  if (tombs[id]) {
+    delete tombs[id]
+    writeTombstones(tombs)
+  }
   const d = readDirty()
-  d.add(String(nftId))
+  d.add(id)
   writeDirty(d)
   scheduleFlush()
 }
@@ -192,12 +240,20 @@ export async function flushDirty(): Promise<void> {
   setStatus(dirty.size === 0 ? "idle" : "error")
 }
 
+export interface MergeSummary {
+  /** True when the remote had no rows for this user (first login). */
+  firstLogin: boolean
+  /** Local souls queued for upload because the remote didn't have them. */
+  uploaded: number
+}
+
 /**
  * Merge remote rows by nft_id. Newest updated_at wins.
  * Tombstones beat live rows both directions.
  */
-export async function mergeFromRemote(): Promise<void> {
-  if (!cloudEnabled() || !supabase || !currentUserId) return
+export async function mergeFromRemote(): Promise<MergeSummary> {
+  const summary: MergeSummary = { firstLogin: false, uploaded: 0 }
+  if (!cloudEnabled() || !supabase || !currentUserId) return summary
 
   const { data, error } = await supabase
     .from("souls")
@@ -207,7 +263,7 @@ export async function mergeFromRemote(): Promise<void> {
   if (error) {
     console.error("pull souls failed", error)
     setStatus("error")
-    return
+    return summary
   }
 
   const tombs = readTombstones()
@@ -219,8 +275,19 @@ export async function mergeFromRemote(): Promise<void> {
     if (nftId === SAMPLE_TOKEN_ID) continue
 
     if (row.deleted_at) {
-      tombs[nftId] = row.deleted_at
       const existing = byNft.get(nftId)
+      const tombstoneAt = Date.parse(row.deleted_at) || 0
+      const localUpdated = existing ? Date.parse(existing.lastUpdated) || 0 : 0
+      if (existing && localUpdated > tombstoneAt) {
+        // Local live write is newer than the remote tombstone — the soul was
+        // re-created after the delete. LWW: keep it and push the revival.
+        markDirty(nftId)
+        continue
+      }
+      const localTombAt = tombs[nftId] ? Date.parse(tombs[nftId]) || 0 : 0
+      if (tombstoneAt > localTombAt) {
+        tombs[nftId] = row.deleted_at
+      }
       if (existing) {
         local.deleteSoul(existing.id)
         byNft.delete(nftId)
@@ -238,13 +305,14 @@ export async function mergeFromRemote(): Promise<void> {
     const localUpdated = localSoul ? Date.parse(localSoul.lastUpdated) || 0 : 0
 
     if (!localSoul || remoteUpdated > localUpdated) {
-      const characterData = row.data as CharacterData
-      if (localSoul) {
-        local.updateSoul(localSoul.id, characterData)
-      } else {
-        // storeSoul generates new id — acceptable; merge key is nft_id
-        local.storeSoul(characterData)
-      }
+      // Apply verbatim with the remote clock — re-stamping lastUpdated with
+      // new Date() would make this copy beat genuinely newer edits elsewhere.
+      local.applySoulSnapshot({
+        id: localSoul?.id ?? String(row.local_id || `${row.updated_at}-${nftId}`),
+        createdAt: String(row.created_at || row.updated_at),
+        lastUpdated: String(row.updated_at),
+        data: row.data as CharacterData,
+      })
     } else if (localUpdated > remoteUpdated) {
       markDirty(nftId)
     }
@@ -254,14 +322,17 @@ export async function mergeFromRemote(): Promise<void> {
 
   // First login: upload local souls not on remote (excluding sample)
   const remoteNfts = new Set((data || []).map((r: any) => String(r.nft_id)))
+  summary.firstLogin = remoteNfts.size === 0
   for (const soul of local.getStoredSouls()) {
     if (shouldSkipSoul(soul)) continue
     if (!remoteNfts.has(String(soul.data.pfpId)) && !tombs[String(soul.data.pfpId)]) {
       markDirty(String(soul.data.pfpId))
+      summary.uploaded++
     }
   }
 
   await flushDirty()
+  return summary
 }
 
 export async function initializeHybridStorage(walletAddress: string, userId?: string | null) {
