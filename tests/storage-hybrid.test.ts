@@ -688,4 +688,30 @@ describe("soul re-creation after delete (tombstone supersession)", () => {
     // Correct behavior: the newer live soul survives the pull.
     expect(hybrid.getSoulByNftId("901")?.data.soulName).toBe("Reborn")
   })
+
+  // Third direction (found live-fire in the two-device DoD run): the device
+  // that DELETED keeps its tombstone in 'oni-souls-tombstones' forever, so a
+  // pull that brings a NEWER live row (the soul was re-created on another
+  // device) was skipped by the local-tombstone guard — the revival never
+  // propagated. LWW: a remote live row newer than the local tombstone must
+  // prune the tombstone and be applied.
+  it("a pull with a live row newer than the local tombstone revives the soul (tombstone pruned)", async () => {
+    enableCloud()
+
+    // This device deleted the soul at T_OLD (tombstone flushed upstream)...
+    hybrid.storeSoul(makeCharacter("902", "First Life"))
+    vi.setSystemTime(new Date(T_OLD))
+    const soul = hybrid.getSoulByNftId("902")
+    hybrid.deleteSoul(soul!.id)
+    await hybrid.flushDirty()
+    expect(tombstones()["902"]).toBeTruthy()
+
+    // ...and another device re-created it at T_NEW.
+    fake.state.rows = [remoteRow("902", makeCharacter("902", "Reborn Elsewhere"), T_NEW)]
+
+    await hybrid.mergeFromRemote()
+
+    expect(hybrid.getSoulByNftId("902")?.data.soulName).toBe("Reborn Elsewhere")
+    expect(tombstones()["902"]).toBeUndefined()
+  })
 })

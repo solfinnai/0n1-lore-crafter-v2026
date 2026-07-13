@@ -61,8 +61,8 @@ export function SyncStatus() {
         className="border-purple-500/50 text-purple-300 whitespace-nowrap"
         title="Souls are saved in this browser. Sign in to sync them to the cloud."
       >
-        <HardDrive className="w-3 h-3 mr-1" />
-        Local
+        <HardDrive className="w-3 h-3 sm:mr-1" />
+        <span className="hidden sm:inline">Local</span>
       </Badge>
     )
   }
@@ -76,8 +76,8 @@ export function SyncStatus() {
         className="border-red-500/50 text-red-400 whitespace-nowrap"
         title="You're offline. Changes are saved locally and sync when you reconnect."
       >
-        <CloudOff className="w-3 h-3 mr-1" />
-        Offline
+        <CloudOff className="w-3 h-3 sm:mr-1" />
+        <span className="hidden sm:inline">Offline</span>
       </Badge>
     ) : status === "error" ? (
       <Badge
@@ -85,8 +85,8 @@ export function SyncStatus() {
         className="border-amber-500/50 text-amber-400 whitespace-nowrap"
         title="Some changes haven't synced yet. They're safe locally — retry with the sync button."
       >
-        <AlertTriangle className="w-3 h-3 mr-1" />
-        Sync error
+        <AlertTriangle className="w-3 h-3 sm:mr-1" />
+        <span className="hidden sm:inline">Sync error</span>
       </Badge>
     ) : (
       <Badge
@@ -94,8 +94,8 @@ export function SyncStatus() {
         className={`border-green-500/50 text-green-400 whitespace-nowrap ${syncing ? "animate-pulse" : ""}`}
         title={syncing ? "Syncing your souls…" : `Synced ${timeSince(getLastSyncTime())}`}
       >
-        <Cloud className="w-3 h-3 mr-1" />
-        {syncing ? "Syncing…" : "Synced"}
+        <Cloud className="w-3 h-3 sm:mr-1" />
+        <span className="hidden sm:inline">{syncing ? "Syncing…" : "Synced"}</span>
       </Badge>
     )
 

@@ -296,8 +296,15 @@ export async function mergeFromRemote(): Promise<MergeSummary> {
     }
 
     if (tombs[nftId]) {
-      // Local tombstone wins until flushed
-      continue
+      const tombAt = Date.parse(tombs[nftId]) || 0
+      const liveAt = Date.parse(row.updated_at) || 0
+      if (liveAt <= tombAt) {
+        // Local tombstone is newer — it wins until flushed
+        continue
+      }
+      // The soul was re-created on another device after our delete (LWW):
+      // drop the stale tombstone and fall through to apply the live row.
+      delete tombs[nftId]
     }
 
     const remoteUpdated = Date.parse(row.updated_at) || 0
