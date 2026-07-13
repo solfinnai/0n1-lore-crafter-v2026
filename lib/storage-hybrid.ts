@@ -16,7 +16,7 @@
  */
 import type { CharacterData } from "./types"
 import { supabase } from "./supabase"
-import { isDemoWallet } from "./dev-mode"
+import { DEMO_TOKEN_IDS, isDemoWallet } from "./dev-mode"
 import { isSampleToken, SAMPLE_TOKEN_ID } from "./sample-token"
 import * as local from "./storage"
 import type { StoredSoul } from "./storage"
@@ -146,7 +146,9 @@ function writeTombstones(map: Record<string, string>) {
 
 function shouldSkipSoul(soul: StoredSoul): boolean {
   const nftId = String(soul.data?.pfpId || "")
-  if (isSampleToken(nftId) || nftId === SAMPLE_TOKEN_ID) return true
+  // Sample #922 AND the dev-mode demo tokens: shared demo artifacts must never
+  // reach a real user's cloud account — the first-login upload path included.
+  if (isSampleToken(nftId) || DEMO_TOKEN_IDS.includes(nftId)) return true
   return false
 }
 
@@ -206,7 +208,20 @@ async function tombstoneRemote(nftId: string, deletedAt: string): Promise<boolea
   return true
 }
 
-export async function flushDirty(): Promise<void> {
+let flushInFlight: Promise<void> | null = null
+
+export function flushDirty(): Promise<void> {
+  // Serialize flushes: the debounce timer, visibilitychange, the online
+  // handler, and merge-on-login can all overlap; concurrent runs would write
+  // back stale dirty-set snapshots, erasing flags added mid-flight.
+  if (flushInFlight) return flushInFlight
+  flushInFlight = doFlush().finally(() => {
+    flushInFlight = null
+  })
+  return flushInFlight
+}
+
+async function doFlush(): Promise<void> {
   if (!cloudEnabled()) {
     setStatus("local-only")
     return
@@ -214,36 +229,55 @@ export async function flushDirty(): Promise<void> {
   setStatus("syncing")
   const dirty = readDirty()
   const tombs = readTombstones()
+  const flushed: string[] = []
+  let tombstoneFailures = 0
 
   for (const nftId of Object.keys(tombs)) {
-    await tombstoneRemote(nftId, tombs[nftId])
+    if (await tombstoneRemote(nftId, tombs[nftId])) {
+      // Pushed: drop the map entry so it isn't re-sent on every flush forever.
+      // A later pull re-adopts it from the remote row while it still matters.
+      // Guarded re-read: a delete recorded mid-flight (newer timestamp) stays.
+      const current = readTombstones()
+      if (current[nftId] === tombs[nftId]) {
+        delete current[nftId]
+        writeTombstones(current)
+      }
+    } else {
+      tombstoneFailures++
+    }
   }
 
   for (const nftId of dirty) {
     if (tombs[nftId]) {
-      dirty.delete(nftId)
+      flushed.push(nftId)
       continue
     }
     const soul = local.getSoulByNftId(nftId)
     if (!soul || shouldSkipSoul(soul)) {
-      dirty.delete(nftId)
+      flushed.push(nftId)
       continue
     }
-    const ok = await upsertSoul(soul)
-    if (ok) dirty.delete(nftId)
+    if (await upsertSoul(soul)) flushed.push(nftId)
   }
 
-  writeDirty(dirty)
+  // Re-read at write-back and only remove what THIS run flushed — flags added
+  // while the network calls were in flight must survive.
+  const remaining = readDirty()
+  for (const nftId of flushed) remaining.delete(nftId)
+  writeDirty(remaining)
   if (typeof window !== "undefined") {
     window.localStorage.setItem(SYNC_KEY, String(Date.now()))
   }
-  setStatus(dirty.size === 0 ? "idle" : "error")
+  // A failed tombstone push is unsynced work too — never show "Synced" for it.
+  setStatus(remaining.size === 0 && tombstoneFailures === 0 ? "idle" : "error")
 }
 
 export interface MergeSummary {
   /** True when the remote had no rows for this user (first login). */
   firstLogin: boolean
   /** Local souls queued for upload because the remote didn't have them. */
+  queued: number
+  /** Of those, how many actually reached the cloud in this merge's flush. */
   uploaded: number
 }
 
@@ -252,7 +286,7 @@ export interface MergeSummary {
  * Tombstones beat live rows both directions.
  */
 export async function mergeFromRemote(): Promise<MergeSummary> {
-  const summary: MergeSummary = { firstLogin: false, uploaded: 0 }
+  const summary: MergeSummary = { firstLogin: false, queued: 0, uploaded: 0 }
   if (!cloudEnabled() || !supabase || !currentUserId) return summary
 
   const { data, error } = await supabase
@@ -284,10 +318,10 @@ export async function mergeFromRemote(): Promise<MergeSummary> {
         markDirty(nftId)
         continue
       }
-      const localTombAt = tombs[nftId] ? Date.parse(tombs[nftId]) || 0 : 0
-      if (tombstoneAt > localTombAt) {
-        tombs[nftId] = row.deleted_at
-      }
+      // Honor the remote tombstone locally. It is NOT copied into the local
+      // map: that map holds only unpushed LOCAL deletes (the remote already
+      // has this one, and the souls_lww_guard trigger stops any stale live
+      // row from ever overwriting it server-side).
       if (existing) {
         local.deleteSoul(existing.id)
         byNft.delete(nftId)
@@ -327,18 +361,23 @@ export async function mergeFromRemote(): Promise<MergeSummary> {
 
   writeTombstones(tombs)
 
-  // First login: upload local souls not on remote (excluding sample)
+  // First login: upload local souls not on remote (excluding sample/demo)
   const remoteNfts = new Set((data || []).map((r: any) => String(r.nft_id)))
   summary.firstLogin = remoteNfts.size === 0
+  const queuedIds: string[] = []
   for (const soul of local.getStoredSouls()) {
     if (shouldSkipSoul(soul)) continue
     if (!remoteNfts.has(String(soul.data.pfpId)) && !tombs[String(soul.data.pfpId)]) {
       markDirty(String(soul.data.pfpId))
-      summary.uploaded++
+      queuedIds.push(String(soul.data.pfpId))
     }
   }
+  summary.queued = queuedIds.length
 
   await flushDirty()
+  // Report what actually landed: anything still dirty after the flush failed.
+  const stillDirty = readDirty()
+  summary.uploaded = queuedIds.filter((id) => !stillDirty.has(id)).length
   return summary
 }
 

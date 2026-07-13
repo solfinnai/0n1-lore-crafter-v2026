@@ -47,32 +47,22 @@ export async function POST(request: NextRequest) {
   const nonce = crypto.randomUUID()
   const expiresAtIso = new Date(Date.now() + WALLET_LINK_CHALLENGE_TTL_MS).toISOString()
 
-  // Housekeeping: clear any EXPIRED nonce for this address first — the
-  // wallet_link_nonces_delete_expired policy lets any authenticated user
-  // delete expired rows, so an abandoned nonce from another account can't
-  // block this address forever and no service-role client is needed.
-  await auth.client
-    .from('wallet_link_nonces')
-    .delete()
-    .eq('address', address)
-    .lt('expires_at', new Date().toISOString())
-
+  // Challenge slots are per (address, user): another account requesting a
+  // challenge for the same address can never block this one (squatting DoS).
+  // True ownership is decided at verify time against linked_wallets
+  // UNIQUE(address) — the nonce table needs no global address uniqueness.
   const { error } = await auth.client
     .from('wallet_link_nonces')
     .upsert(
       { address, user_id: auth.user.id, nonce, expires_at: expiresAtIso },
-      { onConflict: 'address' }
+      { onConflict: 'address,user_id' }
     )
 
   if (error) {
-    // RLS blocks replacing a still-pending nonce that belongs to another user.
+    console.error('wallet-link challenge upsert failed', error)
     return NextResponse.json(
-      {
-        error: 'Could not create link challenge',
-        message:
-          'This wallet has a pending link challenge from another account. Try again after it expires (up to 10 minutes).',
-      },
-      { status: 409 }
+      { error: 'Could not create link challenge' },
+      { status: 500 }
     )
   }
 

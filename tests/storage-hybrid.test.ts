@@ -450,7 +450,9 @@ describe("tombstones", () => {
 
     expect(hybrid.getSoulByNftId("500")).toBeNull()
     expect(storedSouls().filter((s) => s.data.pfpId === "500")).toHaveLength(0)
-    expect(tombstones()["500"]).toBe(T_NEW) // adopted locally
+    // Remote tombstones are honored but NOT copied into the local map — it
+    // holds only unpushed LOCAL deletes (the remote already has this one).
+    expect(tombstones()["500"]).toBeUndefined()
     // No live (deleted_at: null) upsert may resurrect it remotely.
     const liveUpserts = fake.upsertCalls.filter(
       (c) => c.values.nft_id === "500" && c.values.deleted_at === null,
@@ -484,8 +486,16 @@ describe("tombstones", () => {
     })
     expect(tombPush[0].options).toStrictEqual({ onConflict: "user_id,nft_id" })
 
-    // A stale device pushes a live row; a subsequent pull must NOT resurrect.
-    fake.state.rows = [remoteRow("600", makeCharacter("600", "Zombie"), T_OLD)]
+    // Pushed tombstones leave the local map (no eternal re-push chatter) —
+    // the server row + souls_lww_guard trigger carry the delete from here.
+    expect(tombstones()["600"]).toBeUndefined()
+    await hybrid.flushDirty()
+    expect(fake.upsertCalls.filter((c) => c.values.nft_id === "600")).toHaveLength(1)
+
+    // A stale device's older live upsert is rejected server-side by the
+    // souls_lww_guard trigger, so a pull still returns the tombstone row —
+    // and it must NOT resurrect locally.
+    fake.state.rows = [remoteRow("600", {}, NOW_ISO, NOW_ISO, "tombstone-600")]
     await hybrid.mergeFromRemote()
 
     expect(hybrid.getSoulByNftId("600")).toBeNull()
@@ -519,7 +529,9 @@ describe("delete round trip (Definition of done: tombstone, not resurrection)", 
 
     expect(hybrid.getSoulByNftId("700")).toBeNull()
     expect(storedSouls().filter((s) => s.data.pfpId === "700")).toHaveLength(0)
-    expect(tombstones()["700"]).toBeTruthy()
+    // The pushed tombstone was pruned locally and the remote row is not
+    // re-adopted — the map tracks only unpushed local deletes.
+    expect(tombstones()["700"]).toBeUndefined()
     // And still no live re-upload of the deleted soul.
     expect(
       fake.upsertCalls.filter((c) => c.values.nft_id === "700" && c.values.deleted_at === null),
@@ -703,8 +715,9 @@ describe("soul re-creation after delete (tombstone supersession)", () => {
     vi.setSystemTime(new Date(T_OLD))
     const soul = hybrid.getSoulByNftId("902")
     hybrid.deleteSoul(soul!.id)
+    expect(tombstones()["902"]).toBeTruthy() // unpushed local delete
     await hybrid.flushDirty()
-    expect(tombstones()["902"]).toBeTruthy()
+    expect(tombstones()["902"]).toBeUndefined() // pushed -> pruned
 
     // ...and another device re-created it at T_NEW.
     fake.state.rows = [remoteRow("902", makeCharacter("902", "Reborn Elsewhere"), T_NEW)]

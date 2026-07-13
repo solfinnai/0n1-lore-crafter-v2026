@@ -56,7 +56,16 @@ export function WalletConnectButton({ compact = false }: { compact?: boolean } =
             ) : (
               <>
                 <Wallet className="mr-2 h-4 w-4" />
-                Connect Wallet
+                {/* The full label overflows the 390px header next to the sync
+                    badge and sign-in button; keep it short in compact mode. */}
+                {compact ? (
+                  <>
+                    <span className="sm:hidden">Connect</span>
+                    <span className="hidden sm:inline">Connect Wallet</span>
+                  </>
+                ) : (
+                  "Connect Wallet"
+                )}
               </>
             )}
           </Button>

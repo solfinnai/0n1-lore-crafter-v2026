@@ -82,6 +82,14 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
               `Synced ${summary.uploaded} soul${summary.uploaded === 1 ? "" : "s"} to your account`,
             )
           }
+          // Never claim success for souls that only got QUEUED — a failed
+          // upload keeps them dirty and they retry on the next flush.
+          if (summary.queued > summary.uploaded) {
+            const pending = summary.queued - summary.uploaded
+            toast.error(
+              `${pending} soul${pending === 1 ? "" : "s"} couldn't sync yet — they're safe in this browser and will retry`,
+            )
+          }
         })
         .catch((e) => {
           console.error("Initial soul sync failed", e)

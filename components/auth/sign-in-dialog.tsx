@@ -22,6 +22,7 @@ import { Input } from "@/components/ui/input"
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp"
 import { Separator } from "@/components/ui/separator"
 import { supabase } from "@/lib/supabase"
+import { authHeaders } from "@/lib/auth-headers"
 import { shortenAddress } from "@/lib/wallet"
 import { useSupabaseSession } from "@/components/auth/session-provider"
 
@@ -47,6 +48,7 @@ export function SignInButton() {
   const [emailBusy, setEmailBusy] = useState(false)
   const [walletBusy, setWalletBusy] = useState(false)
   const [signOutBusy, setSignOutBusy] = useState(false)
+  const [linkBusy, setLinkBusy] = useState(false)
 
   // No Supabase project configured: accounts don't exist, hide entirely.
   if (!isEnabled) return null
@@ -58,6 +60,7 @@ export function SignInButton() {
     setCode("")
     setEmailBusy(false)
     setWalletBusy(false)
+    setLinkBusy(false)
   }
 
   const closeDialog = () => {
@@ -133,6 +136,96 @@ export function SignInButton() {
     }
   }
 
+  /**
+   * Link the active browser wallet to the signed-in account (handoff §6.2:
+   * wallets are proofs, not logins). Challenge → personal_sign the EXACT
+   * server-built message → verify. The server stores the row in linked_wallets.
+   */
+  const handleLinkWallet = async () => {
+    if (typeof window === "undefined" || !window.ethereum) {
+      toast.error("No Ethereum wallet found", {
+        description: "Install MetaMask (or another wallet) to link a wallet.",
+      })
+      return
+    }
+    setLinkBusy(true)
+    try {
+      const accounts: string[] = await window.ethereum.request({
+        method: "eth_requestAccounts",
+      })
+      const address = accounts?.[0]
+      if (!address) throw new Error("No wallet account selected")
+
+      const headers = { "Content-Type": "application/json", ...(await authHeaders()) }
+
+      const challengeRes = await fetch("/api/wallet-link/challenge", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ address }),
+      })
+      const challenge = await challengeRes.json().catch(() => ({}))
+      if (!challengeRes.ok) {
+        // Challenge slots are per (address, user) — another account's pending
+        // challenge can't conflict here; only verify has a 409 (already linked).
+        toast.error("Couldn't start wallet link", {
+          description: challenge.message || challenge.error || undefined,
+        })
+        return
+      }
+
+      // Sign the EXACT message string the server built — verify reconstructs
+      // it server-side and recovers the signer from this signature.
+      let signature: string
+      try {
+        signature = await window.ethereum.request({
+          method: "personal_sign",
+          params: [challenge.message, address],
+        })
+      } catch (signError: any) {
+        const rejected =
+          signError?.code === 4001 ||
+          /rejected|denied/i.test(signError?.message ?? "")
+        toast.error(rejected ? "Signature request rejected" : "Couldn't sign the link message", {
+          description: rejected
+            ? "You declined the signature in your wallet — nothing was linked."
+            : signError instanceof Error
+              ? signError.message
+              : undefined,
+        })
+        return
+      }
+
+      const verifyRes = await fetch("/api/wallet-link/verify", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ address: challenge.address, signature }),
+      })
+      const verify = await verifyRes.json().catch(() => ({}))
+      if (!verifyRes.ok) {
+        if (verifyRes.status === 409) {
+          toast.error("Wallet already linked to another account", {
+            description: verify.message || "Unlink it there first, or sign in to that account.",
+          })
+        } else {
+          toast.error("Wallet link failed", {
+            description: verify.message || verify.error || undefined,
+          })
+        }
+        return
+      }
+
+      toast.success(`Wallet ${shortenAddress(verify.address || challenge.address)} linked`, {
+        description: "This wallet is now proof of ownership for your account.",
+      })
+    } catch (e) {
+      toast.error("Wallet link failed", {
+        description: e instanceof Error ? e.message : undefined,
+      })
+    } finally {
+      setLinkBusy(false)
+    }
+  }
+
   const handleSignOut = async () => {
     setSignOutBusy(true)
     try {
@@ -158,7 +251,10 @@ export function SignInButton() {
         </span>
       </Button>
 
-      <Dialog open={open} onOpenChange={(o) => (o ? setOpen(true) : !busy && closeDialog())}>
+      {/* Always allow dismissal — even mid-request. closeDialog() is idempotent
+          and the in-flight handlers' finally blocks safely reset busy state, so
+          a hung wallet/OTP call can never trap the user in the dialog. */}
+      <Dialog open={open} onOpenChange={(o) => (o ? setOpen(true) : closeDialog())}>
         <DialogContent className="border-purple-500/30 bg-black/95 backdrop-blur-md w-[calc(100vw-2rem)] rounded-lg sm:max-w-md">
           {user ? (
             <>
@@ -169,6 +265,22 @@ export function SignInButton() {
                   Your souls sync to this account on every change.
                 </DialogDescription>
               </DialogHeader>
+              <Button
+                variant="outline"
+                onClick={handleLinkWallet}
+                disabled={linkBusy}
+                className="border-purple-500/30 hover:bg-purple-900/20"
+              >
+                {linkBusy ? (
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                ) : (
+                  <Wallet className="mr-2 h-4 w-4" />
+                )}
+                Link wallet
+              </Button>
+              <p className="text-xs text-purple-300/60">
+                Prove you own a wallet to attach it to this account. Linking never signs you out.
+              </p>
               <Button
                 variant="outline"
                 onClick={handleSignOut}
