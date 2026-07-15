@@ -101,15 +101,14 @@ export async function POST(request: NextRequest) {
     }
 
     // Resolve the daily-usage identity. A valid Supabase session takes precedence
-    // (the user's id is the bucket key, so limits follow the account, not a
-    // self-asserted wallet); logged-out owners bucket by wallet; anonymous
-    // callers fall back to a trusted-IP bucket so they are STILL metered.
-    // The shared demo wallet is excluded - sample sessions are capped per-IP
-    // above; pooling them into one wallet bucket would lock all sample users
-    // out together.
+    // (the user's id is the bucket key, so limits follow the account); everyone
+    // else is metered by trusted IP. A self-asserted wallet is NEVER the bucket
+    // key (rotating it would bypass the cap). The shared demo wallet is excluded
+    // from metering via the RESOLVED wallet - sample sessions are capped per-IP
+    // above.
     const auth = await getRequestUser(request)
-    const usageKey = resolveUsageKey(request, auth?.user.id, walletAddress)
-    const shouldMeter = !isDemoWallet(usageKey)
+    const usageKey = resolveUsageKey(request, auth?.user.id)
+    const shouldMeter = !isDemoWallet(walletAddress)
 
     // Generate enhanced system prompt
     const systemPrompt = generateEnhancedSystemPrompt({

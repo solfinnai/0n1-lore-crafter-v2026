@@ -2,37 +2,19 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getDailyUsage, resolveUsageKey } from '@/lib/rate-limit'
 import { getRequestUser } from '@/lib/supabase-server'
 
-// Usage-meter poll. Identity resolution (Phase 2):
+// Usage-meter poll. Identity resolution mirrors the AI routes exactly:
 // 1. Valid Supabase session (Authorization: Bearer <jwt>) → the user's id is
 //    the daily-usage bucket key (same key the AI routes charge).
-// 2. Logged out with a wallet → the client-supplied wallet (?address= /
-//    body.walletAddress) selects the bucket. Usage counters are not sensitive
-//    and this keeps logged-out behavior identical; nothing here grants access.
-// 3. Logged out with no wallet → a trusted-IP bucket (`ip:<addr>`), the SAME
-//    key the AI routes charge anonymous callers under, so the meter reflects
-//    anonymous spend instead of erroring.
+// 2. Otherwise → a trusted-IP bucket (`ip:<addr>`), the SAME key the AI routes
+//    charge anonymous callers under, so the meter reflects that caller's own
+//    spend. A client-supplied wallet is NOT honored here: it would let anyone
+//    read any wallet's counters (an IDOR) and would not match what the AI
+//    routes actually charge (they no longer bucket on a self-asserted wallet).
 export async function POST(request: NextRequest) {
   try {
     const auth = await getRequestUser(request)
 
-    let wallet: string | null = null
-
-    const url = new URL(request.url)
-    const param = url.searchParams.get('address') || url.searchParams.get('walletAddress')
-    if (param) wallet = param.toLowerCase()
-
-    if (!auth && !wallet) {
-      try {
-        const body = await request.json()
-        if (typeof body?.walletAddress === 'string' && body.walletAddress) {
-          wallet = body.walletAddress.toLowerCase()
-        }
-      } catch {
-        // no/invalid body — fall back to the trusted-IP bucket below
-      }
-    }
-
-    const usageKey = resolveUsageKey(request, auth?.user.id, wallet)
+    const usageKey = resolveUsageKey(request, auth?.user.id)
 
     // Pure read — must NEVER increment (usage meter polls this every 5 minutes)
     const usage = getDailyUsage(usageKey)

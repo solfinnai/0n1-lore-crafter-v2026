@@ -39,14 +39,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Claude API key is not configured. Set ANTHROPIC_API_KEY in .env.local." }, { status: 500 })
     }
 
-    const { 
-      characterData, 
-      memoryProfile, 
-      walletAddress 
-    }: { 
+    const {
+      characterData,
+      memoryProfile,
+    }: {
       characterData: CharacterData
-      memoryProfile?: CharacterMemoryProfile 
-      walletAddress?: string
+      memoryProfile?: CharacterMemoryProfile
     } = await request.json()
 
     if (!characterData) {
@@ -62,11 +60,11 @@ export async function POST(request: NextRequest) {
     }
 
     // Resolve the daily-usage identity. A valid Supabase session takes precedence
-    // (the user's id is the bucket key, so limits follow the account, not a
-    // self-asserted wallet); logged-out owners bucket by wallet; anonymous
-    // callers fall back to a trusted-IP bucket so they are STILL metered.
+    // (the user's id is the bucket key, so limits follow the account); everyone
+    // else is metered by trusted IP. A self-asserted wallet is NEVER the bucket
+    // key (rotating it would bypass the cap on paid Opus summaries).
     const auth = await getRequestUser(request)
-    const usageKey = resolveUsageKey(request, auth?.user.id, walletAddress)
+    const usageKey = resolveUsageKey(request, auth?.user.id)
 
     // Build context for the summary — classified traits, not raw dump
     let contextText = `Character: ${characterData.soulName} (0N1 Force #${characterData.pfpId})

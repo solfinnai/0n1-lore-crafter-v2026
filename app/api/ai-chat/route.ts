@@ -12,6 +12,7 @@ import {
   resolveUsageKey,
   estimateTokensFromText,
   MAX_CHAT_MESSAGE_CHARS,
+  MAX_AI_REQUEST_CHARS,
   DAILY_LIMITS,
 } from '@/lib/rate-limit'
 import { isDemoWallet } from '@/lib/dev-mode'
@@ -65,6 +66,13 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json()
 
+    // Cap the TOTAL request body before any prompt assembly so a bloated
+    // memoryProfile/characterData can't force one huge (paid) completion.
+    // Mirrors the guard /api/ai-assistant and /api/generate-summary already apply.
+    if (JSON.stringify(body).length > MAX_AI_REQUEST_CHARS) {
+      return NextResponse.json({ error: 'Request too large' }, { status: 400 })
+    }
+
     // Unified wallet: top-level walletAddress OR memoryProfile.metadata.walletAddress
     const resolvedWallet = resolveWalletFromBody(body)
 
@@ -97,16 +105,15 @@ export async function POST(request: NextRequest) {
     }
 
     // Resolve the daily-usage identity. A valid Supabase session takes precedence
-    // (the user's id is the bucket key, so limits follow the account, not a
-    // self-asserted wallet); logged-out owners bucket by wallet; anonymous
-    // callers fall back to a trusted-IP bucket so they are STILL metered.
-    // The shared demo wallet is excluded here - sample sessions are capped
-    // per-IP above; pooling them into one wallet bucket would lock all sample
-    // users out together.
+    // (the user's id is the bucket key, so limits follow the account); everyone
+    // else is metered by trusted IP. A self-asserted wallet is NEVER the bucket
+    // key (rotating it would bypass the cap). The shared demo wallet is excluded
+    // from metering via the RESOLVED wallet - sample sessions are capped per-IP
+    // above; metering them here would double-count against the anonymous bucket.
     const auth = await getRequestUser(request)
     const walletAddress = resolvedWallet || memoryProfile.metadata?.walletAddress
-    const usageKey = resolveUsageKey(request, auth?.user.id, walletAddress)
-    const shouldMeter = !isDemoWallet(usageKey)
+    const usageKey = resolveUsageKey(request, auth?.user.id)
+    const shouldMeter = !isDemoWallet(walletAddress)
 
     // All character chat runs on Llama (uncensored, personality-true); creation
     // and lore work stay on Claude. Falls back to Claude if Llama isn't configured.
@@ -664,7 +671,7 @@ Character Details So Far:`
     // authenticated user's id, else a trusted-IP bucket, so anonymous callers
     // can't use creation chat as an unmetered Opus proxy.
     const auth = await getRequestUser(request)
-    const usageKey = resolveUsageKey(request, auth?.user.id, null)
+    const usageKey = resolveUsageKey(request, auth?.user.id)
     if (!isDemoWallet(usageKey)) {
       const estimatedTokens = estimateTokensFromText(context, message)
       const dailyUsageResult = checkAndRecordDailyUsage(usageKey, 'ai_messages', estimatedTokens)

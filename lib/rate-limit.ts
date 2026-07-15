@@ -131,23 +131,23 @@ export const MAX_CHAT_MESSAGE_CHARS = 8_000
 
 /**
  * Resolve the daily-usage bucket key for a request. Precedence:
- *   1. Authenticated Supabase user id — NEVER a client-asserted wallet, so a
- *      spoofed walletAddress can't charge (or read) someone else's account.
- *   2. Client-supplied wallet address (logged-out NFT owners).
- *   3. Trusted-IP bucket (`ip:<addr>`) — anonymous callers are STILL metered so
- *      they cannot bypass the daily cap by simply omitting identity.
- * Always returns a non-null key. Callers apply the demo-wallet carve-out
- * separately (sample sessions are capped per-IP, not through this bucket).
+ *   1. Authenticated Supabase user id — limits follow the account.
+ *   2. Trusted-IP bucket (`ip:<addr>`) for everyone else.
+ *
+ * A client-supplied wallet address is NEVER a bucket key. Wallets are connected
+ * without a signature in this app, so the address is self-asserted: keying the
+ * daily cap on it would let a caller mint a fresh 100-message / 200k-token
+ * allowance per random wallet and bypass the cap entirely (and read any wallet's
+ * counters via /api/usage-check). Logged-out callers are therefore metered by
+ * trusted IP; a proven identity requires a Supabase session. The demo-wallet
+ * carve-out is applied by callers against the RESOLVED wallet, never this key.
+ * Always returns a non-null key.
  */
 export function resolveUsageKey(
   request: NextRequest,
   userId: string | null | undefined,
-  walletAddress: string | null | undefined,
 ): string {
   if (userId) return userId
-  if (typeof walletAddress === "string" && walletAddress.trim()) {
-    return walletAddress.trim().toLowerCase()
-  }
   return `ip:${getClientIP(request)}`
 }
 

@@ -152,7 +152,7 @@ Create a rich, immersive scene with detailed descriptions:
     // Meter the daily cap AFTER assembling the prompt, charging tokens estimated
     // from the ACTUAL assembled text plus an allowance for the (clamped) reply.
     // Identity is the authenticated user's id (auth is guaranteed above).
-    const usageKey = resolveUsageKey(request, auth.user.id, null)
+    const usageKey = resolveUsageKey(request, auth.user.id)
     const estimatedTokens =
       estimateTokensFromText(finalSystemPrompt, ...formattedMessages.map((m) => m.content)) +
       Math.ceil(cappedMax / 2)

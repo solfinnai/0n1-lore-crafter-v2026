@@ -55,29 +55,31 @@ describe("getClientIP — X-Forwarded-For spoof resistance (audit finding)", () 
   })
 })
 
-describe("resolveUsageKey — anonymous callers stay metered (audit finding)", () => {
-  it("never returns null: an anonymous caller (no user, no wallet) gets an IP bucket", () => {
-    const key = resolveUsageKey(req({ "x-real-ip": "203.0.113.7" }), null, null)
+describe("resolveUsageKey — anonymous callers stay metered (audit finding H1)", () => {
+  it("never returns null: an anonymous caller (no user) gets an IP bucket", () => {
+    const key = resolveUsageKey(req({ "x-real-ip": "203.0.113.7" }), null)
     expect(key).toBe("ip:203.0.113.7")
   })
 
-  it("prefers the authenticated user id over a client-asserted wallet (anti-spoof)", () => {
-    const key = resolveUsageKey(
-      req({ "x-real-ip": "203.0.113.7" }),
-      "auth-user-123",
-      "0xVICTIMwallet0000000000000000000000000001",
-    )
+  it("prefers the authenticated user id (limits follow the account)", () => {
+    const key = resolveUsageKey(req({ "x-real-ip": "203.0.113.7" }), "auth-user-123")
     expect(key).toBe("auth-user-123")
   })
 
-  it("uses the wallet bucket (lowercased) for a logged-out NFT owner", () => {
-    const key = resolveUsageKey(req({}), null, "0xAbCdEf0000000000000000000000000000000001")
-    expect(key).toBe("0xabcdef0000000000000000000000000000000001")
+  it("H1: a logged-out caller is metered by IP — a self-asserted wallet is NEVER the bucket", () => {
+    // The wallet address is no longer even an argument. A logged-out caller from
+    // one IP always lands in the same IP bucket regardless of what wallet string
+    // they claim, so rotating wallets can't mint fresh daily allowances.
+    const ip = { "x-real-ip": "203.0.113.7" }
+    const k1 = resolveUsageKey(req(ip), null)
+    const k2 = resolveUsageKey(req(ip), null)
+    expect(k1).toBe("ip:203.0.113.7")
+    expect(k1).toBe(k2) // same daily bucket across requests -> the cap applies
   })
 
   it("an anonymous caller cannot mint a fresh bucket by rotating leftmost XFF", () => {
-    const k1 = resolveUsageKey(req({ "x-vercel-forwarded-for": "203.0.113.7", "x-forwarded-for": "1.1.1.1, 203.0.113.7" }), null, null)
-    const k2 = resolveUsageKey(req({ "x-vercel-forwarded-for": "203.0.113.7", "x-forwarded-for": "2.2.2.2, 203.0.113.7" }), null, null)
+    const k1 = resolveUsageKey(req({ "x-vercel-forwarded-for": "203.0.113.7", "x-forwarded-for": "1.1.1.1, 203.0.113.7" }), null)
+    const k2 = resolveUsageKey(req({ "x-vercel-forwarded-for": "203.0.113.7", "x-forwarded-for": "2.2.2.2, 203.0.113.7" }), null)
     expect(k1).toBe(k2) // same daily bucket -> the cap actually applies
   })
 })
