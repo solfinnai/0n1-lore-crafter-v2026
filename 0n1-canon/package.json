@@ -7,6 +7,9 @@
     "validate": "node scripts/validate.mjs",
     "codegen:crafter": "node scripts/codegen-crafter.mjs",
     "diff:harper": "node scripts/diff-harper.mjs",
-    "verify:submissions": "node scripts/verify-submissions.mjs"
+    "verify:submissions": "node scripts/verify-submissions.mjs",
+    "verify:world": "node scripts/verify-world.mjs",
+    "test:world": "node scripts/test-world-roundtrip.mjs",
+    "build:world-submission": "node scripts/build-world-submission.mjs"
   }
 }

@@ -4,6 +4,8 @@
 
 This document is the complete orientation for a developer taking over or joining this codebase: what the product is, how it's architected, why it's architected that way, exactly where the roadmap stands, and what to build next. Decisions recorded here were made deliberately (several through multi-reviewer design debates); read the *why* before reversing any of them.
 
+> **Start here:** For the full system architecture map — every major component, how they fit together, a built/partial/not-built status matrix, and the current roadmap — read [`ARCHITECTURE_REPORT.md`](./ARCHITECTURE_REPORT.md) first. It reflects the live `phase-2-accounts` branch (Phase 2 built, custom-auth deleted, world-lore Phase 0 scaffolded) and is the fresher source where the two docs differ. This handoff remains the operational runbook: workflows, env status, publish flow, and the design *why*.
+
 ---
 
 ## 1. What this app is

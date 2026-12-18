@@ -16,3 +16,9 @@ jobs:
       - name: Verify submissions inbox
         working-directory: 0n1-canon
         run: node scripts/verify-submissions.mjs
+      - name: World-lore canonicalization round-trip
+        working-directory: 0n1-canon
+        run: node scripts/test-world-roundtrip.mjs
+      - name: Verify world-lore inbox
+        working-directory: 0n1-canon
+        run: node scripts/verify-world.mjs
